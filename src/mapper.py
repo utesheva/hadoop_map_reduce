@@ -3,7 +3,7 @@ import sys
 import numpy as np
 from pathlib import Path
 
-from src.kmeans_base import load_mr_state, assign_clusters
+from kmeans_base import load_mr_state, assign_clusters
 
 
 def mapper():

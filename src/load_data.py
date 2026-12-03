@@ -1,46 +1,44 @@
+import argparse
 import csv
-from pathlib import Path
+import re
 from collections import Counter
 
-from sklearn.datasets import load_iris
+from sklearn.datasets import load_iris, load_wine
+
+from dataset_config import get_dataset_name, get_dataset_paths
 
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT / "data"
-
-FEATURES_FILE = DATA_DIR / "iris.csv"
-LABELS_FILE = DATA_DIR / "iris_labels.csv"
+def normalize_feature_name(name: str) -> str:
+    """Convert a sklearn feature description to a CSV-safe column name."""
+    name = name.lower().replace(" (cm)", "").replace(" (g)", "")
+    name = re.sub(r"[^a-z0-9]+", "_", name).strip("_")
+    return name
 
 
 def load_data():
-    dataset = load_iris()
+    dataset_name = get_dataset_name()
+    dataset = load_iris() if dataset_name == "iris" else load_wine()
+
     X = dataset.data
     y = dataset.target
-    feature_names = [
-        "sepal_length",
-        "sepal_width",
-        "petal_length",
-        "petal_width"
-    ]
+    feature_names = [normalize_feature_name(name) for name in dataset.feature_names]
     target_names = dataset.target_names
+    paths = get_dataset_paths(dataset_name)
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with FEATURES_FILE.open("w", newline="", encoding="utf-8") as file:
+    paths["features"].parent.mkdir(parents=True, exist_ok=True)
+    with paths["features"].open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
         writer.writerow(["id"] + feature_names)
         for idx, row in enumerate(X):
             writer.writerow([idx] + row.tolist())
 
-    with LABELS_FILE.open("w", newline="", encoding="utf-8") as file:
+    with paths["labels"].open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
-        writer.writerow(["id", "target", "species"])
+        writer.writerow(["id", "target", "class_name"])
         for idx, label in enumerate(y):
-            writer.writerow([
-                idx,
-                int(label),
-                target_names[label]
-            ])
+            writer.writerow([idx, int(label), target_names[label]])
 
+    print(f"Dataset: {dataset_name}")
     print(f"Objects: {X.shape[0]}")
     print(f"Features: {X.shape[1]}")
     print(f"Classes: {len(target_names)}")
@@ -50,11 +48,11 @@ def load_data():
         print(f"  {name}")
 
     print("\nClass distribution:")
-    for label, count in Counter(y).items():
+    for label, count in sorted(Counter(y).items()):
         print(f"  {target_names[label]}: {count}")
 
-    print(f"\nFeatures saved to: {FEATURES_FILE}")
-    print(f"Labels saved to: {LABELS_FILE}")
+    print(f"\nFeatures saved to: {paths['features']}")
+    print(f"Labels saved to: {paths['labels']}")
 
 
 if __name__ == "__main__":

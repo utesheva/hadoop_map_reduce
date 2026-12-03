@@ -10,21 +10,28 @@ import numpy as np
 
 from kmeans_base import load_mr_state, save_mr_state, assign_clusters
 from distance import load_features, mahalanobis_distance
+from dataset_config import get_dataset_name, get_dataset_paths
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = ROOT / "src"
-DATA_PATH = ROOT / "data" / "iris.csv"
-STATE_DIR = ROOT / "state"
-OUTPUT_DIR = ROOT / "output"
+DATASET = get_dataset_name()
+PATHS = get_dataset_paths(DATASET)
+DATA_PATH = PATHS["features"]
+STATE_DIR = ROOT / "state" / DATASET
+OUTPUT_DIR = ROOT / "output" / DATASET
 
-HDFS_ROOT = "/user/kate/kmeans"
-HDFS_INPUT = f"{HDFS_ROOT}/input/iris.csv"
+HDFS_ROOT = os.environ.get(
+    "HDFS_ROOT",
+    f"/user/{os.environ.get('USER', 'hadoop')}/kmeans/{DATASET}",
+)
+HDFS_INPUT = f"{HDFS_ROOT}/input/{DATASET}.csv"
 
-MAPPER_PATH = SRC_DIR / "kmeans_mapper.py"
-AGGREGATOR_PATH = SRC_DIR / "kmeans_aggregator.py"
+MAPPER_PATH = SRC_DIR / "mapper.py"
+AGGREGATOR_PATH = SRC_DIR / "reducer.py"
 BASE_PATH = SRC_DIR / "kmeans_base.py"
 DISTANCE_PATH = SRC_DIR / "distance.py"
+DATASET_CONFIG_PATH = SRC_DIR / "dataset_config.py"
 
 
 def get_streaming_jar():
@@ -69,6 +76,7 @@ def run_mapreduce(iteration, state_path, output_path, streaming_jar):
         AGGREGATOR_PATH,
         BASE_PATH,
         DISTANCE_PATH,
+        DATASET_CONFIG_PATH,
         state_path
     ]
 
@@ -86,6 +94,8 @@ def run_mapreduce(iteration, state_path, output_path, streaming_jar):
         f"mapreduce.job.name=KMeans Iteration {iteration}",
         "-D",
         "mapreduce.job.reduces=1",
+        "-cmdenv",
+        f"KMEANS_DATASET={DATASET}",
         "-cmdenv",
         "PYTHONPATH=.",
         "-mapper",
@@ -256,6 +266,7 @@ def main():
     with result_path.open("w", encoding="utf-8") as file:
         json.dump(final_result, file, indent=4)
 
+    print(f"\nDataset: {DATASET}")
     print(f"\nFinal results saved to: {result_path}")
 
 

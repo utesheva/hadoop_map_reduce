@@ -8,15 +8,17 @@ from distance import (
     load_features,
     mahalanobis_distance
 )
+from dataset_config import get_dataset_name, get_dataset_paths
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA_PATH = ROOT / "data" / "iris.csv"
-LABELS_PATH = ROOT / "data" / "iris_labels.csv"
-METRIC_PATH = ROOT / "data" / "mahalanobis_metric.npz"
-OUTPUT_DIR = ROOT / "output"
-STATE_DIR = ROOT / "state"
+DATASET = get_dataset_name()
+PATHS = get_dataset_paths(DATASET)
+DATA_PATH = PATHS["features"]
+LABELS_PATH = PATHS["labels"]
+METRIC_PATH = PATHS["metric"]
+OUTPUT_DIR = ROOT / "output" / DATASET
+STATE_DIR = ROOT / "state" / DATASET
 INITIAL_STATE_PATH = STATE_DIR / "iteration_0000.json"
-D = 4
 
 
 def load_precision_matrix():

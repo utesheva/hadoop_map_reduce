@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Run one dataset through the Mahalanobis K-means + Hadoop MapReduce pipeline.
+set -Eeuo pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$ROOT_DIR/src"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+
+usage() {
+    echo "Usage: ./run_all.sh [iris|wine]" >&2
+    echo "Default dataset: iris" >&2
+}
+
+if [[ "$#" -gt 1 ]]; then
+    usage
+    exit 2
+fi
+
+DATASET="${1:-iris}"
+case "$DATASET" in
+    iris|wine) ;;
+    *)
+        echo "ERROR: Unsupported dataset '$DATASET'. Choose iris or wine." >&2
+        usage
+        exit 2
+        ;;
+esac
+
+BASE_HDFS_ROOT="${HDFS_ROOT:-/user/${USER:-hadoop}/kmeans}"
+# HDFS input and iteration directories are isolated by dataset.
+case "$BASE_HDFS_ROOT" in
+    */iris|*/wine) BASE_HDFS_ROOT="${BASE_HDFS_ROOT%/*}" ;;
+esac
+export HDFS_ROOT="${BASE_HDFS_ROOT%/}/$DATASET"
+export KMEANS_DATASET="$DATASET"
+export PYTHONPATH="$SRC_DIR:$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+[[ -f "$SRC_DIR/load_data.py" ]] || die "Expected source directory: $SRC_DIR"
+[[ -f "$SRC_DIR/dataset_config.py" ]] || die "Missing src/dataset_config.py"
+[[ -f "$SRC_DIR/run_kmeans_mr.py" ]] || die "Missing src/run_kmeans_mr.py"
+
+command -v "$PYTHON_BIN" >/dev/null 2>&1 || die "Python not found: $PYTHON_BIN"
+command -v hdfs >/dev/null 2>&1 || die "hdfs command not found; configure Hadoop PATH."
+command -v hadoop >/dev/null 2>&1 || die "hadoop command not found; configure Hadoop PATH."
+[[ -n "${HADOOP_HOME:-}" ]] || die "HADOOP_HOME is not set."
+
+echo "Project:  $ROOT_DIR"
+echo "Dataset:  $DATASET"
+echo "HDFS:     $HDFS_ROOT"
+echo "Python:   $("$PYTHON_BIN" --version 2>&1)"
+echo
+
+echo "=== 1. Check Python dependencies ==="
+"$PYTHON_BIN" - <<'PY'
+import numpy, sklearn, matplotlib
+print("numpy:", numpy.__version__)
+print("scikit-learn:", sklearn.__version__)
+print("matplotlib:", matplotlib.__version__)
+PY
+
+cd "$ROOT_DIR"
+
+echo
+echo "=== 2. Generate $DATASET input files ==="
+"$PYTHON_BIN" "$SRC_DIR/load_data.py"
+
+echo
+echo "=== 3. Calculate the regularized Mahalanobis metric ==="
+"$PYTHON_BIN" "$SRC_DIR/distance.py"
+
+echo
+echo "=== 4. Remove stale local iteration states ==="
+mkdir -p "$ROOT_DIR/state" "$ROOT_DIR/output"
+rm -f "$ROOT_DIR/state"/iteration_*.json
+rm -f "$ROOT_DIR/output"/*_3d_*.png
+
+echo
+echo "=== 5. Run local K-means to initialize centroids and save baseline ==="
+"$PYTHON_BIN" "$SRC_DIR/kmeans_base.py" --k 3
+
+echo
+echo "=== 6. Upload $DATASET input data to HDFS ==="
+hdfs dfs -mkdir -p "$HDFS_ROOT/input"
+hdfs dfs -put -f "$ROOT_DIR/data/$DATASET.csv" "$HDFS_ROOT/input/$DATASET.csv"
+
+echo
+echo "=== 7. Remove previous Hadoop iteration outputs ==="
+hdfs dfs -rm -r -f "$HDFS_ROOT"/iter-* >/dev/null 2>&1 || true
+
+echo
+echo "=== 8. Run iterative Hadoop MapReduce K-means ==="
+"$PYTHON_BIN" "$SRC_DIR/run_kmeans_mr.py"
+
+echo
+echo "=== 9. Validate results and build plots ==="
+"$PYTHON_BIN" "$SRC_DIR/test_results.py"

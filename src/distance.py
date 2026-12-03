@@ -1,10 +1,12 @@
 import csv
 from pathlib import Path
 import numpy as np
+from dataset_config import get_dataset_name, get_dataset_paths
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA_PATH = ROOT / "data" / "iris.csv"
-METRIC_PATH = ROOT / "data" / "mahalanobis_metric.npz"
+DATASET = get_dataset_name()
+PATHS = get_dataset_paths(DATASET)
+DATA_PATH = PATHS["features"]
+METRIC_PATH = PATHS["metric"]
 
 def load_features(path: Path):
     """
@@ -60,20 +62,21 @@ def mahalanobis_distance(x, y, precision):
         mahalanobis_squared(x, y, precision)
     )
 
-def save_mahalanobis_metric(path: Path):
+def save_mahalanobis_metric(path: Path | None = None):
     """
     Saves covariance and precision matrices to a .npz file.
     """
     X, feature_names = load_features(DATA_PATH)
     covariance, covariance_reg, precision = fit_mahalanobis_metric(X)
+    output_path = path or METRIC_PATH
     np.savez(
-        METRIC_PATH,
+        output_path,
         covariance=covariance,
         covariance_reg=covariance_reg,
         precision=precision,
         feature_names=np.asarray(feature_names)
     )
-    print(f"\nMetric saved to: {METRIC_PATH}")
+    print(f"\nMetric saved to: {output_path}")
 
 
 if __name__ == "__main__":
