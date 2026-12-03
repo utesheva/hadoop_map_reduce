@@ -7,16 +7,17 @@ SRC_DIR="$ROOT_DIR/src"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 usage() {
-    echo "Usage: ./run_all.sh [iris|wine]" >&2
-    echo "Default dataset: iris" >&2
+    echo "Usage: ./run_all.sh [iris|wine] [k]" >&2
+    echo "Defaults: dataset=iris, k=3" >&2
 }
 
-if [[ "$#" -gt 1 ]]; then
+if [[ "$#" -gt 2 ]]; then
     usage
     exit 2
 fi
 
 DATASET="${1:-iris}"
+K="${2:-3}"
 case "$DATASET" in
     iris|wine) ;;
     *)
@@ -25,6 +26,12 @@ case "$DATASET" in
         exit 2
         ;;
 esac
+
+if ! [[ "$K" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: k must be a positive integer; got '$K'." >&2
+    usage
+    exit 2
+fi
 
 BASE_HDFS_ROOT="${HDFS_ROOT:-/user/${USER:-hadoop}/kmeans}"
 # HDFS input and iteration directories are isolated by dataset.
@@ -48,6 +55,7 @@ command -v hadoop >/dev/null 2>&1 || die "hadoop command not found; configure Ha
 
 echo "Project:  $ROOT_DIR"
 echo "Dataset:  $DATASET"
+echo "Clusters: $K"
 echo "HDFS:     $HDFS_ROOT"
 echo "Python:   $("$PYTHON_BIN" --version 2>&1)"
 echo
@@ -78,7 +86,7 @@ rm -f "$ROOT_DIR/output"/*_3d_*.png
 
 echo
 echo "=== 5. Run local K-means to initialize centroids and save baseline ==="
-"$PYTHON_BIN" "$SRC_DIR/kmeans_base.py" --k 3
+"$PYTHON_BIN" "$SRC_DIR/kmeans_base.py" --k "$K"
 
 echo
 echo "=== 6. Upload $DATASET input data to HDFS ==="

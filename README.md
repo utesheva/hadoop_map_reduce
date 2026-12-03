@@ -50,19 +50,28 @@ Before running the pipeline, make sure Hadoop is configured and its command-line
 
 ## Run the project
 
-Run **one dataset at a time**. The default is Iris:
+Run **one experiment at a time**. The runner accepts a dataset and the desired number of clusters `k`:
 
 ```bash
+# Defaults: Iris and k=3
 ./run_all.sh
-# or explicitly
+
+# Iris with the default number of clusters
 ./run_all.sh iris
-```
 
-To run Wine:
-
-```bash
+# Wine with the default number of clusters
 ./run_all.sh wine
+
+# Wine with five clusters
+./run_all.sh wine 5
+
+# Iris with two clusters
+./run_all.sh iris 2
 ```
+
+The supported form is `./run_all.sh [iris|wine] [k]`. The dataset defaults to `iris`, and `k` defaults to `3`. The value of `k` must be a positive integer no greater than the number of observations in the selected dataset. The same value is passed to the local K-means initialization; the MapReduce driver then reads `k` from the saved initial centroids, so the two stages cannot silently use different cluster counts.
+
+Each run overwrites the result files in `output/<dataset>/` and reuses the dataset-specific HDFS directory. Run experiments sequentially if you want to compare several values of `k`; copy or rename the output directory between runs if you need to preserve every result.
 
 The runner performs the following stages:
 
@@ -70,7 +79,7 @@ The runner performs the following stages:
 2. Generates the feature and label CSV files for the selected dataset.
 3. Calculates and saves the regularized Mahalanobis metric.
 4. Removes stale local iteration states for the new run.
-5. Runs local K-means with 3 clusters and saves the initial centroids for Hadoop.
+5. Runs local K-means with the requested `k` and saves the initial centroids for Hadoop.
 6. Uploads the selected feature CSV to HDFS.
 7. Removes old Hadoop iteration output directories for the selected dataset.
 8. Runs iterative Hadoop Streaming jobs until convergence or the iteration limit.
@@ -151,8 +160,24 @@ For the selected dataset, `output/<dataset>/` contains:
 | `cluster_class_composition.csv` | Cross-tabulation of cluster IDs and original class labels |
 | `validation_report.json` | Machine-readable validation report |
 
-The report also records the sample and feature counts, convergence status, iteration count, inertia, Mahalanobis silhouette score, ARI values and cluster sizes.
+The report also records the sample and feature counts, selected `k`, convergence status, iteration count, inertia, Mahalanobis silhouette score, ARI values and cluster sizes. The validation and plotting code derives the number of clusters from the saved Hadoop centroids; it does not assume that `k` is three.
+
+## Choosing the number of clusters
+
+`k` is the number of groups to find, not the number of input features. Every centroid still has one coordinate per input feature (4 for Iris and 13 for Wine), regardless of the selected `k`.
+
+The pipeline accepts different values of `k`, but it does not automatically choose the best one. To compare candidate values, run separate experiments, for example:
+
+```bash
+./run_all.sh wine 2
+./run_all.sh wine 3
+./run_all.sh wine 4
+./run_all.sh wine 5
+```
+
+Compare the results using more than one criterion. Inertia normally decreases as `k` increases, so its absolute value alone is not enough to select `k`; look for an elbow in the inertia curve and consider the silhouette score as well. ARI can be reported when reference labels are available, but those labels remain evaluation-only and must not be used by K-means to form clusters. Silhouette is undefined if fewer than two clusters are non-empty or every observation forms its own cluster; in that case the JSON report stores `null` for this metric.
+
 
 ## Reproducibility note
 
-Cluster identifiers (`0`, `1`, `2`) are arbitrary labels. Their numeric order does not imply a semantic ranking, and cluster IDs can be permuted without changing the partition. For comparing local and Hadoop results, ARI is used because it is invariant to cluster-label permutations.
+Cluster identifiers (`0`, ..., `k-1`) are arbitrary labels. Their numeric order does not imply a semantic ranking, and cluster IDs can be permuted without changing the partition. For comparing local and Hadoop results, ARI is used because it is invariant to cluster-label permutations.

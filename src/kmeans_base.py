@@ -219,10 +219,25 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
 
     args = parser.parse_args()
+    if args.k < 1:
+        parser.error("--k must be at least 2")
+    if args.n_init < 1:
+        parser.error("--n-init must be at least 2")
+    if args.max_iter < 1:
+        parser.error("--max-iter must be at least 2")
+    if args.tol <= 0:
+        parser.error("--tol must be positive")
 
     X, feature_names = load_features(DATA_PATH)
+    if args.k > len(X):
+        parser.error(f"--k cannot exceed the number of samples ({len(X)})")
     precision, metric_features = load_precision_matrix()
+    if feature_names != metric_features:
+        raise ValueError("Feature order in data and Mahalanobis metric differs.")
+
     print("=== K-MEANS ===")
+    print(f"Dataset: {DATASET}")
+    print(f"Number of clusters: {args.k}")
     result = fit_kmeans(
         X,
         args.k,
@@ -255,16 +270,24 @@ def main():
     )
     print("\n=== EVALUATION ===")
     print(f"Adjusted Rand Index: {ari:.6f}")
-    if len(np.unique(labels)) > 1:
+    n_clusters = len(np.unique(labels))
+    if 2 <= n_clusters < len(X):
         silhouette = silhouette_score(
             X,
             labels,
             metric="mahalanobis",
-            VI=precision
+            VI=precision,
         )
         print(f"Silhouette Score: {silhouette:.6f}")
+    else:
+        print("Silhouette Score: undefined for this clustering result")
     save_results(X, feature_names, result, precision)
-    save_mr_state(INITIAL_STATE_PATH, result["initial_centroids"], precision, feature_names)
+    save_mr_state(
+        INITIAL_STATE_PATH,
+        result["initial_centroids"],
+        precision,
+        feature_names,
+    )
 
     print(f"MapReduce state saved to: {INITIAL_STATE_PATH}")
 

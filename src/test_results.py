@@ -62,7 +62,7 @@ def make_pairplot(
     n_features = len(selected_features)
 
     cluster_names = [f"Cluster {i}" for i in range(k)]
-    cluster_cmap = plt.get_cmap("tab10")
+    cluster_cmap = plt.get_cmap("turbo", k)
     cluster_colors = [cluster_cmap(i) for i in range(k)]
 
 
@@ -235,21 +235,32 @@ def main():
 
     centroids = np.asarray(mr_result["centroids"], dtype=np.float64)
     k = int(mr_result["k"])
+    if not 1 <= k <= len(X):
+        raise ValueError(
+            f"Invalid number of clusters in Hadoop result: k={k}; "
+            f"expected 1 <= k <= {len(X)}."
+        )
     if centroids.shape != (k, X.shape[1]):
         raise ValueError(f"Unexpected Hadoop centroid shape: {centroids.shape}")
+    if int(local_result.get("k", -1)) != k:
+        raise ValueError("Local and Hadoop results use different values of k.")
     if not np.all(np.isfinite(centroids)):
         raise ValueError("Hadoop centroids contain NaN or infinite values.")
-    if len(np.unique(local_labels)) < 2:
-        raise ValueError("Local clustering produced fewer than two non-empty clusters.")
+    if np.any(local_labels < 0) or np.any(local_labels >= k):
+        raise ValueError("Local assignments contain an invalid cluster identifier.")
 
     distances = squared_mahalanobis_to_centroids(X, centroids, precision)
     cluster_labels = distances.argmin(axis=1)
     inertia = float(distances[np.arange(len(X)), cluster_labels].sum())
     cluster_sizes = np.bincount(cluster_labels, minlength=k)
 
-    if len(np.unique(cluster_labels)) < 2:
+    n_non_empty_clusters = len(np.unique(cluster_labels))
+    if not 2 <= n_non_empty_clusters < len(X):
         silhouette = float("nan")
-        print("WARNING: silhouette cannot be calculated: fewer than 2 clusters.")
+        print(
+            "WARNING: silhouette is undefined unless the result contains "
+            "between 2 and n_samples - 1 non-empty clusters."
+        )
     else:
         silhouette = float(
             silhouette_score(X, cluster_labels, metric="mahalanobis", VI=precision)
@@ -264,6 +275,7 @@ def main():
     print(f"Number of objects:              {len(X)}")
     print(f"Number of features:             {X.shape[1]}")
     print("Distance metric:                Mahalanobis")
+    print(f"Number of clusters (k):         {k}")
     print(f"Hadoop converged:               {mr_result.get('converged')}")
     print(f"Hadoop iterations:              {mr_result.get('iterations')}")
     print(f"Hadoop inertia:                 {inertia:.6f}")
@@ -296,7 +308,9 @@ def main():
         "converged": bool(mr_result.get("converged", False)),
         "iterations": int(mr_result.get("iterations", 0)),
         "inertia": inertia,
-        "silhouette_mahalanobis": silhouette,
+        "silhouette_mahalanobis": (
+            silhouette if np.isfinite(silhouette) else None
+        ),
         "ari_hadoop_vs_true": ari_truth,
         "ari_local_vs_hadoop": ari_local_mr,
         "ari_local_vs_true": ari_local_truth,

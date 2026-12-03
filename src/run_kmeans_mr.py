@@ -199,7 +199,14 @@ def main():
     if feature_names != metric_features:
         raise ValueError("Feature order mismatch")
     k = len(centroids)
+    if not 1 <= k <= len(X):
+        raise ValueError(
+            f"Invalid number of clusters in initial state: k={k}; "
+            f"expected 1 <= k <= {len(X)}."
+        )
     n_features = X.shape[1]
+    print(f"Dataset: {DATASET}")
+    print(f"Number of clusters: {k}")
     streaming_jar = get_streaming_jar()
     converged = False
     max_shift = float("inf")
