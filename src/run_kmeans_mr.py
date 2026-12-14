@@ -1,4 +1,5 @@
 import argparse
+import csv
 import json
 import os
 import shutil
@@ -8,8 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
-from kmeans_base import load_mr_state, save_mr_state, assign_clusters
-from distance import load_features, mahalanobis_distance
+from kmeans_base import get_output_dir, load_mr_state, save_mr_state
+from distance import iter_feature_rows, count_features, mahalanobis_distance
 from dataset_config import get_dataset_name, get_dataset_paths
 
 
@@ -18,8 +19,6 @@ SRC_DIR = ROOT / "src"
 DATASET = get_dataset_name()
 PATHS = get_dataset_paths(DATASET)
 DATA_PATH = PATHS["features"]
-STATE_DIR = ROOT / "state" / DATASET
-OUTPUT_DIR = ROOT / "output" / DATASET
 
 HDFS_ROOT = os.environ.get(
     "HDFS_ROOT",
@@ -120,27 +119,64 @@ def run_mapreduce(iteration, state_path, output_path, streaming_jar):
 
 
 def read_aggregated_results(output_path, k, n_features):
-    """Reads cluster statistics produced by Reducer."""
+    """Read the small Reducer result file one line at a time.
+
+    The Reducer emits at most one row per cluster, so memory is O(k*d).
+    Streaming stdout also avoids buffering command output in the driver.
+    """
     hdfs = shutil.which("hdfs")
     if not hdfs:
         hdfs = str(Path(os.environ["HADOOP_HOME"]) / "bin" / "hdfs")
-    result = subprocess.run([hdfs, "dfs", "-cat", f"{output_path}/part-00000"],
-                            capture_output=True,
-                            text=True,
-                            check=True
-                            )
+    command = [hdfs, "dfs", "-cat", f"{output_path}/part-00000"]
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
     clusters = {}
-    for line in result.stdout.splitlines():
-        if not line.strip():
-            continue
-        key, raw_values = line.split("\t", 1)
-        cluster_id = int(key)
-        values = [float(value) for value in raw_values.split(",")]
-        count = int(values[0])
-        sums = np.asarray(values[1:], dtype=np.float64)
-        clusters[cluster_id] = {"count": count,
-                                "sums": sums}
+    try:
+        assert process.stdout is not None
+        for line_number, line in enumerate(process.stdout, start=1):
+            if not line.strip():
+                continue
+            try:
+                key, raw_values = line.rstrip("\n").split("\t", 1)
+                cluster_id = int(key)
+                values = [float(value) for value in raw_values.split(",")]
+            except (ValueError, TypeError) as exc:
+                raise ValueError(
+                    f"Invalid Reducer output at line {line_number}: {line!r}"
+                ) from exc
+            if not 0 <= cluster_id < k:
+                raise ValueError(f"Invalid cluster ID in Reducer output: {cluster_id}")
+            if len(values) != n_features + 1:
+                raise ValueError(
+                    f"Reducer output for cluster {cluster_id} has {len(values) - 1} "
+                    f"features; expected {n_features}."
+                )
+            count_value = values[0]
+            if not np.isfinite(count_value) or count_value < 0 or not count_value.is_integer():
+                raise ValueError(f"Invalid object count for cluster {cluster_id}.")
+            count = int(count_value)
+            sums = np.asarray(values[1:], dtype=np.float64)
+            if not np.all(np.isfinite(sums)):
+                raise ValueError(f"Non-finite feature sum for cluster {cluster_id}.")
+            if cluster_id in clusters:
+                raise ValueError(f"Duplicate Reducer output for cluster {cluster_id}.")
+            clusters[cluster_id] = {"count": count, "sums": sums}
+    except Exception:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        raise
+    finally:
+        if process.stdout is not None:
+            process.stdout.close()
 
+    return_code = process.wait()
+    if return_code != 0:
+        raise subprocess.CalledProcessError(return_code, command)
     return clusters
 
 
@@ -178,18 +214,48 @@ def calculate_new_centroids(
     return new_centroids, max_shift, total_count
 
 
+
+def evaluate_streaming(data_path, centroids, precision, k):
+    """Calculate final cluster sizes and inertia one CSV row at a time."""
+    cluster_sizes = np.zeros(k, dtype=np.int64)
+    inertia = 0.0
+    n_samples = 0
+    feature_names = None
+
+    for names, row in iter_feature_rows(data_path):
+        if feature_names is None:
+            feature_names = names
+        elif names != feature_names:
+            raise ValueError("Feature columns changed while reading the CSV.")
+        diff = centroids - row
+        squared = np.einsum("kd,de,ke->k", diff, precision, diff)
+        squared = np.maximum(squared, 0.0)
+        cluster_id = int(np.argmin(squared))
+        cluster_sizes[cluster_id] += 1
+        inertia += float(squared[cluster_id])
+        n_samples += 1
+
+    return n_samples, feature_names, cluster_sizes, inertia
+
 def main():
     parser = argparse.ArgumentParser(
         description="Distributed K-means using Hadoop MapReduce"
     )
+    parser.add_argument("--k", type=int, default=3,
+                        help="Number of clusters; selects state_K directory.")
     parser.add_argument("--max-iter", type=int, default=100)
     parser.add_argument("--tol", type=float, default=1e-4)
     args = parser.parse_args()
+    if args.k < 1:
+        raise ValueError("k must be a positive integer.")
+    state_dir = ROOT / f"state_{args.k}" / DATASET
     if args.max_iter < 1 or args.tol <= 0:
         raise ValueError("Invalid iteration parameters")
 
-    X, feature_names = load_features(DATA_PATH)
-    initial_state = STATE_DIR / "iteration_0000.json"
+    output_dir = ROOT / f"output_{args.k}" / DATASET
+
+    n_samples, feature_names = count_features(DATA_PATH)
+    initial_state = state_dir / "iteration_0000.json"
     if not initial_state.exists():
         raise FileNotFoundError(
             f"Initial state file not found: {initial_state}. "
@@ -199,12 +265,17 @@ def main():
     if feature_names != metric_features:
         raise ValueError("Feature order mismatch")
     k = len(centroids)
-    if not 1 <= k <= len(X):
+    if k != args.k:
+        raise ValueError(
+            f"Requested k={args.k}, but state file contains k={k}. "
+            "Check that the matching state_K directory was selected."
+        )
+    if not 1 <= k <= n_samples:
         raise ValueError(
             f"Invalid number of clusters in initial state: k={k}; "
-            f"expected 1 <= k <= {len(X)}."
+            f"expected 1 <= k <= {n_samples}."
         )
-    n_features = X.shape[1]
+    n_features = len(feature_names)
     print(f"Dataset: {DATASET}")
     print(f"Number of clusters: {k}")
     streaming_jar = get_streaming_jar()
@@ -212,8 +283,8 @@ def main():
     max_shift = float("inf")
     completed_iterations = 0
     for iteration in range(1, args.max_iter + 1):
-        state_path = STATE_DIR / f"iteration_{iteration - 1:04d}.json"
-        next_state_path = STATE_DIR / f"iteration_{iteration:04d}.json"
+        state_path = state_dir / f"iteration_{iteration - 1:04d}.json"
+        next_state_path = state_dir / f"iteration_{iteration:04d}.json"
         output_path = f"{HDFS_ROOT}/iter-{iteration:04d}"
         if not state_path.exists():
             raise FileNotFoundError(state_path)
@@ -221,7 +292,7 @@ def main():
 
         clusters = read_aggregated_results(output_path, k, n_features)
         new_centroids, max_shift, total_count = calculate_new_centroids(centroids, clusters,
-                                                                        precision, len(X), args.tol)
+                                                                        precision, n_samples, args.tol)
         print(f"\nIteration: {iteration}")
         print(f"Processed objects: {total_count}")
         print(f"Maximum centroid shift: {max_shift:.10f}")
@@ -244,9 +315,11 @@ def main():
             break
     if not converged:
         print("\nMaximum number of iterations reached.")
-    labels, squared_distances = assign_clusters(X, centroids, precision)
-    inertia = float(squared_distances.sum())
-    cluster_sizes = np.bincount(labels, minlength=k)
+    evaluated_count, eval_features, cluster_sizes, inertia = evaluate_streaming(
+        DATA_PATH, centroids, precision, k
+    )
+    if evaluated_count != n_samples or eval_features != feature_names:
+        raise ValueError("Input changed between counting and final evaluation.")
 
     print("\n=== FINAL RESULTS ===")
     print(f"Converged: {converged}")
@@ -256,7 +329,8 @@ def main():
     for cluster_id, size in enumerate(cluster_sizes):
         print(f"Cluster {cluster_id}: {size}")
     
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    output_dir = get_output_dir(args.k)
+    output_dir.mkdir(parents=True, exist_ok=True)
     final_result = {
         "metric": "mahalanobis",
         "k": k,
@@ -269,7 +343,7 @@ def main():
         "max_shift": max_shift,
         "cluster_sizes": cluster_sizes.tolist()
     }
-    result_path = OUTPUT_DIR / "centroids_hadoop.json"
+    result_path = output_dir / "centroids_hadoop.json"
     with result_path.open("w", encoding="utf-8") as file:
         json.dump(final_result, file, indent=4)
 

@@ -8,6 +8,7 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 usage() {
     echo "Usage: ./run_all.sh [iris|wine] [k]" >&2
+    echo "Optional external input: KMEANS_INPUT_CSV=/path/data.csv KMEANS_TARGET_COLUMN=target" >&2
     echo "Defaults: dataset=iris, k=3" >&2
 }
 
@@ -72,17 +73,26 @@ cd "$ROOT_DIR"
 
 echo
 echo "=== 2. Generate $DATASET input files ==="
-"$PYTHON_BIN" "$SRC_DIR/load_data.py"
+if [[ -n "${KMEANS_INPUT_CSV:-}" ]]; then
+    if [[ -n "${KMEANS_TARGET_COLUMN:-}" ]]; then
+        "$PYTHON_BIN" "$SRC_DIR/load_data.py" --input-csv "$KMEANS_INPUT_CSV" --target-column "$KMEANS_TARGET_COLUMN"
+    else
+        "$PYTHON_BIN" "$SRC_DIR/load_data.py" --input-csv "$KMEANS_INPUT_CSV"
+    fi
+else
+    "$PYTHON_BIN" "$SRC_DIR/load_data.py"
+fi
 
 echo
 echo "=== 3. Calculate the regularized Mahalanobis metric ==="
 "$PYTHON_BIN" "$SRC_DIR/distance.py"
 
 echo
-echo "=== 4. Remove stale local iteration states ==="
-mkdir -p "$ROOT_DIR/state" "$ROOT_DIR/output"
-rm -f "$ROOT_DIR/state"/iteration_*.json
-rm -f "$ROOT_DIR/output"/*_3d_*.png
+STATE_DIR="$ROOT_DIR/state_${K}/$DATASET"
+echo "=== 4. Prepare state directory: $STATE_DIR ==="
+OUTPUT_DIR="$ROOT_DIR/output_${K}/$DATASET"
+mkdir -p "$STATE_DIR" "$OUTPUT_DIR"
+rm -f "$OUTPUT_DIR"/*_3d_*.png
 
 echo
 echo "=== 5. Run local K-means to initialize centroids and save baseline ==="
@@ -99,8 +109,8 @@ hdfs dfs -rm -r -f "$HDFS_ROOT"/iter-* >/dev/null 2>&1 || true
 
 echo
 echo "=== 8. Run iterative Hadoop MapReduce K-means ==="
-"$PYTHON_BIN" "$SRC_DIR/run_kmeans_mr.py"
+"$PYTHON_BIN" "$SRC_DIR/run_kmeans_mr.py" --k "$K"
 
 echo
 echo "=== 9. Validate results and build plots ==="
-"$PYTHON_BIN" "$SRC_DIR/test_results.py"
+"$PYTHON_BIN" "$SRC_DIR/test_results.py" --k "$K"
